@@ -417,14 +417,15 @@ def stream_upstream(api, base, payload, api_key, timeout):
                 chunk = obj.get("response") or ""
                 if chunk:
                     yield chunk
-                if obj.get("done"):
-                    break
+                if not obj.get("done"):
+                    continue
+                reason = obj.get("done_reason")
             else:
                 if not line.startswith("data:"):
                     continue
                 body = line[5:].strip()
                 if body == "[DONE]":
-                    break
+                    return
                 try:
                     obj = json.loads(body)
                 except json.JSONDecodeError:
@@ -439,6 +440,15 @@ def stream_upstream(api, base, payload, api_key, timeout):
                 chunk = delta.get("content") or ""
                 if chunk:
                     yield chunk
+                reason = choices[0].get("finish_reason")
+                if not reason:
+                    continue
+            if reason == "length":
+                raise RuntimeError("已达到生成长度上限，请调高「最大长度」或缩短原文后重试。")
+            if reason and reason != "stop":
+                raise RuntimeError("模型未正常完成生成（%s），请检查推理服务后重试。" % reason)
+            return
+        raise RuntimeError("推理服务的输出提前结束，请重新生成。")
     finally:
         try:
             resp.close()
@@ -673,17 +683,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 buf.append(chunk)
                 emit("delta", {"text": chunk})
             text = "".join(buf).strip()
-            hid = None
-            if text:
-                hid = history_add({
-                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "preset": PRESET_MAP.get(preset_key, {}).get("name", preset_key),
-                    "model": model,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "source": raw,
-                    "result": text,
-                })
+            if not text:
+                raise RuntimeError("模型未返回提示词正文，请检查模型或生成参数后重试。")
+            hid = history_add({
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "preset": PRESET_MAP.get(preset_key, {}).get("name", preset_key),
+                "model": model,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "source": raw,
+                "result": text,
+            })
             emit("done", {
                 "text": text,
                 "model": model,
