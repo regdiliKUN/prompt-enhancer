@@ -488,6 +488,7 @@ async function optimize() {
       throw new Error(err.message || '请求失败');
     }
 
+    let completed = false;
     await readSSE(res, {
       onMeta: (d) => { state.api = d.api; },
       onStatus: (d) => { els.outMeta.textContent = d.text; },
@@ -496,6 +497,7 @@ async function optimize() {
         if (!deltaRaf) deltaRaf = requestAnimationFrame(flushDelta);
       },
       onDone: (d) => {
+        completed = true;
         flushDelta(); // 先把尚未刷新的 token 写入，再做兜底判断
         if (!els.output.value.trim()) els.output.value = d.text || '';
         const secs = ((performance.now() - started) / 1000).toFixed(1);
@@ -503,6 +505,7 @@ async function optimize() {
       },
       onError: (d) => { throw new Error(d.message); },
     });
+    if (!completed) throw new Error('未收到完成确认，请重新生成。');
     setModelReady();
   } catch (e) {
     if (e.name === 'AbortError') {
@@ -510,10 +513,10 @@ async function optimize() {
       els.outHint.textContent = '已收到的部分结果仍可编辑或复制';
       setModelReady();
     } else {
-      els.outMeta.textContent = '优化失败';
       const msg = friendlyFetchError(e);
-      els.outMeta.textContent = /后端服务/.test(msg) ? '后端服务未连接' : '优化失败';
-      els.outHint.textContent = '本次未生成结果，请检查推理服务后重试';
+      const hasPartial = Boolean((els.output.value + deltaBuffer).trim());
+      els.outMeta.textContent = hasPartial ? '生成未完成' : '优化失败';
+      els.outHint.textContent = hasPartial ? msg + ' 已收到的部分结果仍可编辑或复制。' : msg;
       setStatus('err', '推理失败：' + msg);
       toast(msg);
     }
